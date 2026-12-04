@@ -4,7 +4,7 @@ go 1.24
 
 require (
 	github.com/at-wat/ebml-go v0.19.5
-	github.com/aws/aws-sdk-go-v2 v1.48.2
+	github.com/aws/aws-sdk-go-v2 v1.49.0
 	github.com/aws/aws-sdk-go-v2/config v1.33.23
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.5
 	github.com/aws/aws-sdk-go-v2/service/kinesisvideo v1.43.8
