@@ -85,12 +85,27 @@ func FragmentNumberFromTimecode(tc uint64) string {
 }
 
 func (s *KinesisVideoServer) GetFragment(timecode uint64) (FragmentTest, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	fragment, ok := s.fragments[FragmentNumberFromTimecode(timecode)]
 	return fragment, ok
 }
 
 func (s *KinesisVideoServer) RegisterFragment(fragment FragmentTest) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.fragments[FragmentNumberFromTimecode(fragment.Cluster.Timecode)] = fragment
+}
+
+// snapshotFragments returns a copy of the stored fragments under the mutex.
+func (s *KinesisVideoServer) snapshotFragments() []FragmentTest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fragments := make([]FragmentTest, 0, len(s.fragments))
+	for _, f := range s.fragments {
+		fragments = append(fragments, f)
+	}
+	return fragments
 }
 
 func (s *KinesisVideoServer) getDataEndpoint(w http.ResponseWriter, r *http.Request) {
@@ -127,6 +142,7 @@ func (s *KinesisVideoServer) putMedia(w http.ResponseWriter, r *http.Request) {
 	fragment := FragmentTest{
 		Cluster: data.Segment.Cluster,
 		Tags:    data.Segment.Tags,
+		Tracks:  data.Segment.Tracks,
 	}
 	if s.putMediaHook != nil {
 		if !s.putMediaHook(data.Segment.Cluster.Timecode, &fragment, w) {
@@ -139,7 +155,8 @@ func (s *KinesisVideoServer) putMedia(w http.ResponseWriter, r *http.Request) {
 
 	fmt.Fprintf(w,
 		`{"EventType":"PERSISTED", "FragmentTimecode":%d, "FragmentNumber":"%s"}`,
-		baseTimecode+data.Segment.Cluster.Timecode, FragmentNumberFromTimecode(data.Segment.Cluster.Timecode),
+		// Cluster.Timecode already includes baseTimecode here
+		data.Segment.Cluster.Timecode, FragmentNumberFromTimecode(data.Segment.Cluster.Timecode),
 	)
 }
 
@@ -159,7 +176,7 @@ func (s *KinesisVideoServer) getMedia(w http.ResponseWriter, r *http.Request) {
 	startTimestamp := uint64(body.StartSelector.StartTimestamp)
 
 	buf := bytes.NewBuffer(nil)
-	for _, fragment := range s.fragments {
+	for _, fragment := range s.snapshotFragments() {
 		if fragment.Cluster.Timecode < startTimestamp {
 			continue
 		}
@@ -168,6 +185,7 @@ func (s *KinesisVideoServer) getMedia(w http.ResponseWriter, r *http.Request) {
 			Header  kvm.EBMLHeader `ebml:"EBML"`
 			Segment segment        `ebml:",size=unknown"`
 		}{}
+		data.Segment.Tracks = fragment.Tracks
 		data.Segment.Cluster = fragment.Cluster
 		data.Segment.Tags = fragment.Tags
 		if err := ebml.Marshal(data, buf); err != nil {
@@ -190,7 +208,7 @@ func (s *KinesisVideoServer) listFragments(w http.ResponseWriter, r *http.Reques
 	out := &listFragmentsOutput{
 		Fragments: []fragment{},
 	}
-	for _, f := range s.fragments {
+	for _, f := range s.snapshotFragments() {
 		if body.FragmentSelector != nil {
 			var ts float64
 			switch body.FragmentSelector.FragmentSelectorType {
@@ -234,47 +252,69 @@ func (s *KinesisVideoServer) getMediaForFragmentList(w http.ResponseWriter, r *h
 	}
 
 	// Validate request
+	if len(body.Fragments) == 0 {
+		w.WriteHeader(400)
+		fmt.Fprintf(w, "empty fragment list")
+		return
+	}
+	s.mu.Lock()
+	fragments := make([]FragmentTest, 0, len(body.Fragments))
 	for _, id := range body.Fragments {
-		if _, ok := s.fragments[id]; !ok {
+		fragment, ok := s.fragments[id]
+		if !ok {
+			s.mu.Unlock()
 			w.WriteHeader(400)
 			fmt.Fprintf(w, "unknown fragment number")
 			return
 		}
+		fragments = append(fragments, fragment)
 	}
+	s.mu.Unlock()
 
-	header := &struct {
-		Header  kvm.EBMLHeader `ebml:"EBML"`
-		Segment segment        `ebml:",size=unknown"`
-	}{}
-	if err := ebml.Marshal(header, w); err != nil {
-		w.WriteHeader(500)
-		fmt.Fprintf(w, "%v", err)
-		return
-	}
-
-	for _, id := range body.Fragments {
-		fragment := s.fragments[id]
+	// Emit a complete MKV document per fragment, following the structure of
+	// the real GetMediaForFragmentList payload:
+	// EBML header, then an unknown-size Segment containing
+	// Info, Tracks, Tags (fragment number), Cluster, and Tags (custom tags).
+	// The response is buffered so that a marshal error yields a 500 instead
+	// of a truncated 200 body.
+	buf := &bytes.Buffer{}
+	for i, fragment := range fragments {
+		head := &struct {
+			Header  kvm.EBMLHeader `ebml:"EBML"`
+			Segment segmentHead    `ebml:",size=unknown"`
+		}{
+			Segment: segmentHead{
+				Tracks: fragment.Tracks,
+				Tags: TagsTest{
+					Tag: []kvm.Tag{{
+						SimpleTag: []kvm.SimpleTag{{
+							TagName:   kvm.TagNameFragmentNumber,
+							TagString: body.Fragments[i],
+						}},
+					}},
+				},
+			},
+		}
+		if err := ebml.Marshal(head, buf); err != nil {
+			w.WriteHeader(500)
+			fmt.Fprintf(w, "%v", err)
+			return
+		}
 
 		data := &struct {
 			Cluster ClusterTest
 			Tags    TagsTest
 		}{
 			Cluster: fragment.Cluster,
-			Tags: TagsTest{
-				Tag: append(fragment.Tags.Tag, kvm.Tag{
-					SimpleTag: []kvm.SimpleTag{{
-						TagName:   kvm.TagNameFragmentNumber,
-						TagString: id,
-					}},
-				}),
-			},
+			Tags:    fragment.Tags,
 		}
-		if err := ebml.Marshal(data, w); err != nil {
+		if err := ebml.Marshal(data, buf); err != nil {
 			w.WriteHeader(500)
 			fmt.Fprintf(w, "%v", err)
 			return
 		}
 	}
+	w.Write(buf.Bytes())
 }
 
 type segment struct {
@@ -284,9 +324,19 @@ type segment struct {
 	Tags    TagsTest
 }
 
+// segmentHead is the leading part of a per-fragment MKV document of the
+// GetMediaForFragmentList response (the Cluster and the trailing custom
+// tags are marshaled separately into the same unknown-size Segment).
+type segmentHead struct {
+	Info   kvm.Info
+	Tracks kvm.Tracks
+	Tags   TagsTest
+}
+
 type FragmentTest struct {
 	Cluster ClusterTest
 	Tags    TagsTest
+	Tracks  kvm.Tracks
 }
 
 type ClusterTest struct {
