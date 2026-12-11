@@ -674,3 +674,21 @@ func TestGetMediaServesTracks(t *testing.T) {
 		}
 	})
 }
+
+// A fragment registered without Tracks yields an empty Tracks element from
+// getMedia, same as before this change.
+func TestGetMediaZeroValueTracks(t *testing.T) {
+	s := NewKinesisVideoServer()
+	defer s.Close()
+	s.RegisterFragment(FragmentTest{
+		Cluster: ClusterTest{Timecode: 1000, SimpleBlock: []ebml.Block{testBlock(0, 0xaa)}},
+	})
+	doc := fetchGetMedia(t, s)
+	iTracks := indexOf(doc, "Tracks", 0)
+	if iTracks < 0 {
+		t.Fatalf("expected an empty Tracks element, got %v", names(doc))
+	}
+	if iCodec := indexOf(doc, "CodecID", iTracks); iCodec >= 0 {
+		t.Fatalf("expected no TrackEntry for a zero-value fragment, got %v", names(doc))
+	}
+}
