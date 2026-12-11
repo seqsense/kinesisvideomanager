@@ -601,3 +601,94 @@ func TestGetMediaForFragmentListValidation(t *testing.T) {
 		}
 	})
 }
+
+func fetchGetMedia(t *testing.T, s *KinesisVideoServer) []walkedElem {
+	t.Helper()
+	resp, err := http.Post(s.URL+"/getMedia", "application/json",
+		bytes.NewBufferString(`{"StartSelector":{"StartSelectorType":"PRODUCER_TIMESTAMP","StartTimestamp":0}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	payload, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return walkEBML(t, payload)
+}
+
+func codecIDsOf(doc []walkedElem) []string {
+	var ret []string
+	for _, e := range doc {
+		if e.name == "CodecID" {
+			ret = append(ret, e.str)
+		}
+	}
+	return ret
+}
+
+// getMedia also serves the stored Tracks
+func TestGetMediaServesTracks(t *testing.T) {
+	t.Run("registered Tracks appear in the getMedia payload", func(t *testing.T) {
+		s := NewKinesisVideoServer()
+		defer s.Close()
+		s.RegisterFragment(FragmentTest{
+			Cluster: ClusterTest{Timecode: 1000, SimpleBlock: []ebml.Block{testBlock(0, 0xaa)}},
+			Tracks:  testTracksA,
+		})
+		doc := fetchGetMedia(t, s)
+		iTracks := indexOf(doc, "Tracks", 0)
+		iCodec := indexOf(doc, "CodecID", iTracks)
+		if iTracks < 0 || iCodec < 0 || doc[iCodec].str != "V_MPEG4/ISO/AVC" {
+			t.Fatalf("expected getMedia to serve the stored Tracks, got %v", names(doc))
+		}
+	})
+
+	t.Run("Tracks stored via putMedia appear in the getMedia payload", func(t *testing.T) {
+		s := NewKinesisVideoServer()
+		defer s.Close()
+		putMediaSegment(t, s, segment{
+			Tracks:  testTracksB,
+			Cluster: ClusterTest{Timecode: 5000, SimpleBlock: []ebml.Block{testBlock(0, 0xaa)}},
+		})
+		doc := fetchGetMedia(t, s)
+		iTracks := indexOf(doc, "Tracks", 0)
+		iCodec := indexOf(doc, "CodecID", iTracks)
+		if iTracks < 0 || iCodec < 0 || doc[iCodec].str != "V_AV1" {
+			t.Fatalf("expected getMedia to serve the Tracks stored via putMedia, got %v", names(doc))
+		}
+	})
+
+	t.Run("getMedia and getMediaForFragmentList serve the same Tracks", func(t *testing.T) {
+		s := NewKinesisVideoServer()
+		defer s.Close()
+		s.RegisterFragment(FragmentTest{
+			Cluster: ClusterTest{Timecode: 1000, SimpleBlock: []ebml.Block{testBlock(0, 0xaa)}},
+			Tracks:  testTracksA,
+		})
+		getMediaCodecs := codecIDsOf(fetchGetMedia(t, s))
+		_, payload := fetchFragmentList(t, s, []string{FragmentNumberFromTimecode(1000)})
+		listCodecs := codecIDsOf(walkEBML(t, payload))
+		if diff := cmp.Diff(getMediaCodecs, listCodecs); diff != "" {
+			t.Fatalf("expected the same Tracks from both endpoints: %s", diff)
+		}
+	})
+}
+
+// A fragment registered without Tracks yields an empty Tracks element from
+// getMedia, same as before this change.
+func TestGetMediaZeroValueTracks(t *testing.T) {
+	s := NewKinesisVideoServer()
+	defer s.Close()
+	s.RegisterFragment(FragmentTest{
+		Cluster: ClusterTest{Timecode: 1000, SimpleBlock: []ebml.Block{testBlock(0, 0xaa)}},
+	})
+	doc := fetchGetMedia(t, s)
+	iTracks := indexOf(doc, "Tracks", 0)
+	if iTracks < 0 {
+		t.Fatalf("expected an empty Tracks element, got %v", names(doc))
+	}
+	if iCodec := indexOf(doc, "CodecID", iTracks); iCodec >= 0 {
+		t.Fatalf("expected no TrackEntry for a zero-value fragment, got %v", names(doc))
+	}
+}

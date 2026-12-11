@@ -115,8 +115,14 @@ func (c *Client) ListFragments(ctx context.Context, opts ...ListFragmentsOption)
 }
 
 // GetMediaForFragmentList fetches the media of the given fragments and calls
-// handler once per fragment with its blocks and shared FragmentMetadata,
-// including the Tracks of the fragment's MKV document.
+// handler once per fragment with its blocks and shared FragmentMetadata
+// (including Tracks of the fragment's MKV document). Fragments without any
+// received block (e.g. exception-only documents) are not delivered. When the
+// payload parsing ends with an error, the blocks received so far are still
+// delivered before the error is returned, so a non-nil error may accompany
+// partially delivered fragments. Due to a known ebml-go behavior
+// (at-wat/ebml-go#193), io.ErrUnexpectedEOF may be returned even for a
+// successfully read payload.
 func (c *Client) GetMediaForFragmentList(ctx context.Context, fragments FragmentIDs, handler func(kvm.Fragment), errHandler func(error)) error {
 	out, err := c.clientGetMediaForFragmentList.GetMediaForFragmentList(ctx, &kvam.GetMediaForFragmentListInput{
 		Fragments:  fragments,
@@ -125,6 +131,7 @@ func (c *Client) GetMediaForFragmentList(ctx context.Context, fragments Fragment
 	if err != nil {
 		return err
 	}
+	defer out.Payload.Close()
 
 	chHeader := make(chan kvm.EBMLHeader)
 	chTracks := make(chan kvm.Tracks)
@@ -132,17 +139,20 @@ func (c *Client) GetMediaForFragmentList(ctx context.Context, fragments Fragment
 	chTimecode := make(chan uint64)
 	chTag := make(chan *kvm.Tag)
 	var fragment kvm.Fragment
+	var metadata *kvm.FragmentMetadata
 	done := sync.WaitGroup{}
 	done.Add(1)
 	go func() {
 		defer func() {
-			if len(fragment) > 0 {
+			// A fragment without a fragment number tag (metadata == nil) or
+			// without any block is not delivered, same as the mid-stream
+			// switch below.
+			if metadata != nil && len(fragment) > 0 {
 				handler(fragment)
 			}
 			done.Done()
 		}()
 
-		var metadata *kvm.FragmentMetadata
 		var baseTimecode uint64
 		// tracks of the current MKV document, to be set to the metadata of
 		// the fragments that follow in the same document
@@ -150,9 +160,10 @@ func (c *Client) GetMediaForFragmentList(ctx context.Context, fragments Fragment
 		for {
 			select {
 			case <-chHeader:
-				// new MKV document; tracks of the previous document don't
-				// carry over
+				// new MKV document; tracks and the cluster base timecode of
+				// the previous document don't carry over
 				tracks = nil
+				baseTimecode = 0
 			case tr := <-chTracks:
 				tracks = tr.TrackEntry
 			case tag := <-chTag:
@@ -161,11 +172,13 @@ func (c *Client) GetMediaForFragmentList(ctx context.Context, fragments Fragment
 				}
 				switch tag.SimpleTag[0].TagName {
 				case kvm.TagNameFragmentNumber:
-					// start new fragment
-					if metadata != nil {
+					// start new fragment. A fragment without any received
+					// block (e.g. an exception-only document) is not
+					// delivered.
+					if metadata != nil && len(fragment) > 0 {
 						handler(fragment)
-						fragment = nil
 					}
+					fragment = nil
 
 					metadata = &kvm.FragmentMetadata{Tracks: tracks}
 					var err *FragmentError
@@ -205,8 +218,16 @@ func (c *Client) GetMediaForFragmentList(ctx context.Context, fragments Fragment
 						errHandler(err)
 					}
 				default:
-					// Set custom tags
-					metadata.Tags = make(map[string]kvm.SimpleTag)
+					// Set custom tags. Tags appearing before the first
+					// fragment number tag are ignored; multiple custom Tag
+					// elements of a fragment are merged (the last one wins
+					// for the same TagName).
+					if metadata == nil {
+						break
+					}
+					if metadata.Tags == nil {
+						metadata.Tags = make(map[string]kvm.SimpleTag)
+					}
 					for _, t := range tag.SimpleTag {
 						metadata.Tags[t.TagName] = t
 					}
@@ -234,12 +255,13 @@ func (c *Client) GetMediaForFragmentList(ctx context.Context, fragments Fragment
 	data.Segment.Cluster.Timecode = chTimecode
 	data.Segment.Cluster.SimpleBlock = chBlock
 	data.Segment.Tags.Tag = chTag
-	if err := ebml.Unmarshal(out.Payload, data); err != nil {
-		return err
-	}
+	// Stop the consumer goroutine even when Unmarshal fails, so that the
+	// already parsed blocks of the last fragment are delivered and the
+	// goroutine doesn't leak. The error itself is still returned as is.
+	err = ebml.Unmarshal(out.Payload, data)
 	close(chBlock)
 	done.Wait()
-	return nil
+	return err
 }
 
 // mediaContainer is a kvm.Container variant for the GetMediaForFragmentList
