@@ -127,6 +127,7 @@ func (s *KinesisVideoServer) putMedia(w http.ResponseWriter, r *http.Request) {
 	fragment := FragmentTest{
 		Cluster: data.Segment.Cluster,
 		Tags:    data.Segment.Tags,
+		Tracks:  data.Segment.Tracks,
 	}
 	if s.putMediaHook != nil {
 		if !s.putMediaHook(data.Segment.Cluster.Timecode, &fragment, w) {
@@ -234,6 +235,11 @@ func (s *KinesisVideoServer) getMediaForFragmentList(w http.ResponseWriter, r *h
 	}
 
 	// Validate request
+	if len(body.Fragments) == 0 {
+		w.WriteHeader(400)
+		fmt.Fprintf(w, "empty fragment list")
+		return
+	}
 	for _, id := range body.Fragments {
 		if _, ok := s.fragments[id]; !ok {
 			w.WriteHeader(400)
@@ -242,32 +248,41 @@ func (s *KinesisVideoServer) getMediaForFragmentList(w http.ResponseWriter, r *h
 		}
 	}
 
-	header := &struct {
-		Header  kvm.EBMLHeader `ebml:"EBML"`
-		Segment segment        `ebml:",size=unknown"`
-	}{}
-	if err := ebml.Marshal(header, w); err != nil {
-		w.WriteHeader(500)
-		fmt.Fprintf(w, "%v", err)
-		return
-	}
-
+	// Emit a complete MKV document per fragment, following the structure of
+	// the real GetMediaForFragmentList payload:
+	// EBML header, then an unknown-size Segment containing
+	// Info, Tracks, Tags (fragment number), Cluster, and Tags (custom tags).
 	for _, id := range body.Fragments {
 		fragment := s.fragments[id]
+
+		head := &struct {
+			Header  kvm.EBMLHeader `ebml:"EBML"`
+			Segment segmentHead    `ebml:",size=unknown"`
+		}{
+			Segment: segmentHead{
+				Tracks: fragment.Tracks,
+				Tags: TagsTest{
+					Tag: []kvm.Tag{{
+						SimpleTag: []kvm.SimpleTag{{
+							TagName:   kvm.TagNameFragmentNumber,
+							TagString: id,
+						}},
+					}},
+				},
+			},
+		}
+		if err := ebml.Marshal(head, w); err != nil {
+			w.WriteHeader(500)
+			fmt.Fprintf(w, "%v", err)
+			return
+		}
 
 		data := &struct {
 			Cluster ClusterTest
 			Tags    TagsTest
 		}{
 			Cluster: fragment.Cluster,
-			Tags: TagsTest{
-				Tag: append(fragment.Tags.Tag, kvm.Tag{
-					SimpleTag: []kvm.SimpleTag{{
-						TagName:   kvm.TagNameFragmentNumber,
-						TagString: id,
-					}},
-				}),
-			},
+			Tags:    fragment.Tags,
 		}
 		if err := ebml.Marshal(data, w); err != nil {
 			w.WriteHeader(500)
@@ -284,9 +299,19 @@ type segment struct {
 	Tags    TagsTest
 }
 
+// segmentHead is the leading part of a per-fragment MKV document of the
+// GetMediaForFragmentList response (the Cluster and the trailing custom
+// tags are marshaled separately into the same unknown-size Segment).
+type segmentHead struct {
+	Info   kvm.Info
+	Tracks kvm.Tracks
+	Tags   TagsTest
+}
+
 type FragmentTest struct {
 	Cluster ClusterTest
 	Tags    TagsTest
+	Tracks  kvm.Tracks
 }
 
 type ClusterTest struct {

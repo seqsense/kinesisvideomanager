@@ -114,6 +114,9 @@ func (c *Client) ListFragments(ctx context.Context, opts ...ListFragmentsOption)
 	return &ret, nil
 }
 
+// GetMediaForFragmentList fetches the media of the given fragments and calls
+// handler once per fragment with its blocks and shared FragmentMetadata,
+// including the Tracks of the fragment's MKV document.
 func (c *Client) GetMediaForFragmentList(ctx context.Context, fragments FragmentIDs, handler func(kvm.Fragment), errHandler func(error)) error {
 	out, err := c.clientGetMediaForFragmentList.GetMediaForFragmentList(ctx, &kvam.GetMediaForFragmentListInput{
 		Fragments:  fragments,
@@ -123,6 +126,8 @@ func (c *Client) GetMediaForFragmentList(ctx context.Context, fragments Fragment
 		return err
 	}
 
+	chHeader := make(chan kvm.EBMLHeader)
+	chTracks := make(chan kvm.Tracks)
 	chBlock := make(chan ebml.Block)
 	chTimecode := make(chan uint64)
 	chTag := make(chan *kvm.Tag)
@@ -139,8 +144,17 @@ func (c *Client) GetMediaForFragmentList(ctx context.Context, fragments Fragment
 
 		var metadata *kvm.FragmentMetadata
 		var baseTimecode uint64
+		// tracks of the current MKV document, to be set to the metadata of
+		// the fragments that follow in the same document
+		var tracks []kvm.TrackEntry
 		for {
 			select {
+			case <-chHeader:
+				// new MKV document; tracks of the previous document don't
+				// carry over
+				tracks = nil
+			case tr := <-chTracks:
+				tracks = tr.TrackEntry
 			case tag := <-chTag:
 				if len(tag.SimpleTag) == 0 {
 					break
@@ -153,7 +167,7 @@ func (c *Client) GetMediaForFragmentList(ctx context.Context, fragments Fragment
 						fragment = nil
 					}
 
-					metadata = &kvm.FragmentMetadata{}
+					metadata = &kvm.FragmentMetadata{Tracks: tracks}
 					var err *FragmentError
 					for _, t := range tag.SimpleTag {
 						switch t.TagName {
@@ -214,7 +228,9 @@ func (c *Client) GetMediaForFragmentList(ctx context.Context, fragments Fragment
 		}
 	}()
 
-	data := &kvm.Container{}
+	data := &mediaContainer{}
+	data.Header = chHeader
+	data.Segment.Tracks = chTracks
 	data.Segment.Cluster.Timecode = chTimecode
 	data.Segment.Cluster.SimpleBlock = chBlock
 	data.Segment.Tags.Tag = chTag
@@ -224,6 +240,22 @@ func (c *Client) GetMediaForFragmentList(ctx context.Context, fragments Fragment
 	close(chBlock)
 	done.Wait()
 	return nil
+}
+
+// mediaContainer is a kvm.Container variant for the GetMediaForFragmentList
+// payload, which repeats a complete MKV document per fragment. The EBML
+// header and Tracks are received through channels to observe the document
+// boundaries and the Tracks element of each document.
+type mediaContainer struct {
+	Header  chan kvm.EBMLHeader `ebml:"EBML"`
+	Segment mediaSegment        `ebml:",size=unknown"`
+}
+
+type mediaSegment struct {
+	Info    kvm.Info
+	Tracks  chan kvm.Tracks
+	Cluster kvm.Cluster `ebml:",size=unknown"`
+	Tags    kvm.Tags
 }
 
 type ListFragmentsOption func(input *kvam.ListFragmentsInput)
