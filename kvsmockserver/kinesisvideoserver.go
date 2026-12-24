@@ -235,11 +235,6 @@ func (s *KinesisVideoServer) getMediaForFragmentList(w http.ResponseWriter, r *h
 	}
 
 	// Validate request
-	if len(body.Fragments) == 0 {
-		w.WriteHeader(400)
-		fmt.Fprintf(w, "empty fragment list")
-		return
-	}
 	for _, id := range body.Fragments {
 		if _, ok := s.fragments[id]; !ok {
 			w.WriteHeader(400)
