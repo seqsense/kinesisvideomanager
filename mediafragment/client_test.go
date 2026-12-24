@@ -25,6 +25,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	kvm "github.com/seqsense/kinesisvideomanager/v2"
 	kvsm "github.com/seqsense/kinesisvideomanager/v2/kvsmockserver"
@@ -150,5 +151,59 @@ func TestGetMediaForFragmentList(t *testing.T) {
 
 	if diff := cmp.Diff(expectedBlocks, blocks); diff != "" {
 		t.Errorf("Unexpected blocks: %s", diff)
+	}
+}
+
+func TestGetMediaForFragmentListTracks(t *testing.T) {
+	server := kvsm.NewKinesisVideoServer()
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	cfg := aws.Config{
+		Credentials:  credentials.NewStaticCredentialsProvider("key", "secret", "token"),
+		Region:       "ap-northeast-1",
+		BaseEndpoint: &server.URL,
+	}
+	cli, err := New(ctx, kvm.StreamName("test-stream"), cfg)
+	if err != nil {
+		t.Fatalf("Failed to create new client: %v", err)
+	}
+
+	vp8 := []kvm.TrackEntry{{TrackNumber: 1, CodecID: "V_VP8"}}
+	av1 := []kvm.TrackEntry{{TrackNumber: 1, CodecID: "V_AV1"}}
+	block := ebml.Block{TrackNumber: 1, Data: [][]byte{{0xaa}}}
+	server.RegisterFragment(kvsm.FragmentTest{
+		Cluster: kvsm.ClusterTest{Timecode: 1000, SimpleBlock: []ebml.Block{block}},
+		Tracks:  kvm.Tracks{TrackEntry: vp8},
+	})
+	server.RegisterFragment(kvsm.FragmentTest{
+		Cluster: kvsm.ClusterTest{Timecode: 2000, SimpleBlock: []ebml.Block{block}},
+		Tracks:  kvm.Tracks{TrackEntry: av1},
+	})
+	server.RegisterFragment(kvsm.FragmentTest{
+		Cluster: kvsm.ClusterTest{Timecode: 3000, SimpleBlock: []ebml.Block{block}},
+	})
+
+	var tracks [][]kvm.TrackEntry
+	if err := cli.GetMediaForFragmentList(ctx,
+		NewFragmentIDs(
+			kvsm.FragmentNumberFromTimecode(1000),
+			kvsm.FragmentNumberFromTimecode(2000),
+			kvsm.FragmentNumberFromTimecode(3000),
+		),
+		func(f kvm.Fragment) {
+			tracks = append(tracks, f[0].FragmentMetadata.Tracks)
+		}, func(err error) {
+			t.Error(err)
+		}); err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		// https://github.com/at-wat/ebml-go/issues/193
+		t.Error(err)
+	}
+
+	expected := [][]kvm.TrackEntry{vp8, av1, nil}
+	if diff := cmp.Diff(expected, tracks, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("Unexpected Tracks: %s", diff)
 	}
 }

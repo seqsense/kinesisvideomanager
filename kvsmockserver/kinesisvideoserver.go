@@ -127,6 +127,7 @@ func (s *KinesisVideoServer) putMedia(w http.ResponseWriter, r *http.Request) {
 	fragment := FragmentTest{
 		Cluster: data.Segment.Cluster,
 		Tags:    data.Segment.Tags,
+		Tracks:  data.Segment.Tracks,
 	}
 	if s.putMediaHook != nil {
 		if !s.putMediaHook(data.Segment.Cluster.Timecode, &fragment, w) {
@@ -242,34 +243,17 @@ func (s *KinesisVideoServer) getMediaForFragmentList(w http.ResponseWriter, r *h
 		}
 	}
 
-	header := &struct {
-		Header  kvm.EBMLHeader `ebml:"EBML"`
-		Segment segment        `ebml:",size=unknown"`
-	}{}
-	if err := ebml.Marshal(header, w); err != nil {
-		w.WriteHeader(500)
-		fmt.Fprintf(w, "%v", err)
-		return
-	}
-
 	for _, id := range body.Fragments {
 		fragment := s.fragments[id]
-
-		data := &struct {
-			Cluster ClusterTest
-			Tags    TagsTest
-		}{
-			Cluster: fragment.Cluster,
-			Tags: TagsTest{
-				Tag: append(fragment.Tags.Tag, kvm.Tag{
-					SimpleTag: []kvm.SimpleTag{{
-						TagName:   kvm.TagNameFragmentNumber,
-						TagString: id,
-					}},
-				}),
+		doc := &fragmentDocument{
+			Segment: fragmentSegment{
+				Tracks:       fragment.Tracks,
+				FragmentTags: fragmentNumberTags(id),
+				Cluster:      fragment.Cluster,
+				Tags:         fragment.Tags,
 			},
 		}
-		if err := ebml.Marshal(data, w); err != nil {
+		if err := ebml.Marshal(doc, w); err != nil {
 			w.WriteHeader(500)
 			fmt.Fprintf(w, "%v", err)
 			return
@@ -284,9 +268,34 @@ type segment struct {
 	Tags    TagsTest
 }
 
+type fragmentDocument struct {
+	Header  kvm.EBMLHeader  `ebml:"EBML"`
+	Segment fragmentSegment `ebml:",size=unknown"`
+}
+
+type fragmentSegment struct {
+	Info         kvm.Info
+	Tracks       kvm.Tracks
+	FragmentTags TagsTest `ebml:"Tags"`
+	Cluster      ClusterTest
+	Tags         TagsTest
+}
+
+func fragmentNumberTags(fragmentNumber string) TagsTest {
+	return TagsTest{
+		Tag: []kvm.Tag{{
+			SimpleTag: []kvm.SimpleTag{{
+				TagName:   kvm.TagNameFragmentNumber,
+				TagString: fragmentNumber,
+			}},
+		}},
+	}
+}
+
 type FragmentTest struct {
 	Cluster ClusterTest
 	Tags    TagsTest
+	Tracks  kvm.Tracks
 }
 
 type ClusterTest struct {

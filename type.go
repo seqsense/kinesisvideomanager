@@ -32,6 +32,14 @@ type FragmentMetadata struct {
 	ProducerTimestamp time.Time
 	ServerTimestamp   time.Time
 	Tags              map[string]SimpleTag
+
+	// Tracks is the list of TrackEntry of the MKV Tracks element found in
+	// the same MKV document as the fragment in the GetMediaForFragmentList
+	// payload. Its length is zero (nil included) if no Tracks element
+	// appeared before the fragment number tag in the document, or if the
+	// Tracks element had no TrackEntry. Tracks is read-only: it may be
+	// shared with other fragments and must not be modified by the consumer.
+	Tracks []TrackEntry
 }
 
 type BlockWithBaseTimecode struct {
