@@ -144,14 +144,10 @@ func (c *Client) GetMediaForFragmentList(ctx context.Context, fragments Fragment
 
 		var metadata *kvm.FragmentMetadata
 		var baseTimecode uint64
-		// tracks of the current MKV document, to be set to the metadata of
-		// the fragments that follow in the same document
 		var tracks []kvm.TrackEntry
 		for {
 			select {
 			case <-chHeader:
-				// new MKV document; tracks of the previous document don't
-				// carry over
 				tracks = nil
 			case tr := <-chTracks:
 				tracks = tr.TrackEntry
@@ -242,10 +238,6 @@ func (c *Client) GetMediaForFragmentList(ctx context.Context, fragments Fragment
 	return nil
 }
 
-// mediaContainer is a kvm.Container variant for the GetMediaForFragmentList
-// payload, which repeats a complete MKV document per fragment. The EBML
-// header and Tracks are received through channels to observe the document
-// boundaries and the Tracks element of each document.
 type mediaContainer struct {
 	Header  chan kvm.EBMLHeader `ebml:"EBML"`
 	Segment mediaSegment        `ebml:",size=unknown"`

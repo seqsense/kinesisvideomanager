@@ -182,7 +182,6 @@ func TestGetMediaForFragmentListTracks(t *testing.T) {
 		Cluster: kvsm.ClusterTest{Timecode: 2000, SimpleBlock: []ebml.Block{block}},
 		Tracks:  kvm.Tracks{TrackEntry: av1},
 	})
-	// fragment without TrackEntry must not inherit the Tracks of the previous one
 	server.RegisterFragment(kvsm.FragmentTest{
 		Cluster: kvsm.ClusterTest{Timecode: 3000, SimpleBlock: []ebml.Block{block}},
 	})

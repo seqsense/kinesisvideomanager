@@ -243,8 +243,6 @@ func (s *KinesisVideoServer) getMediaForFragmentList(w http.ResponseWriter, r *h
 		}
 	}
 
-	// Emit a complete MKV document per fragment, following the structure of
-	// the real GetMediaForFragmentList payload.
 	for _, id := range body.Fragments {
 		fragment := s.fragments[id]
 		doc := &fragmentDocument{
@@ -270,15 +268,11 @@ type segment struct {
 	Tags    TagsTest
 }
 
-// fragmentDocument is the MKV document emitted per fragment in the
-// GetMediaForFragmentList response.
 type fragmentDocument struct {
 	Header  kvm.EBMLHeader  `ebml:"EBML"`
 	Segment fragmentSegment `ebml:",size=unknown"`
 }
 
-// fragmentSegment is the Segment of a fragmentDocument. Tags appears twice:
-// the fragment number tags before the Cluster and the custom tags after it.
 type fragmentSegment struct {
 	Info         kvm.Info
 	Tracks       kvm.Tracks
