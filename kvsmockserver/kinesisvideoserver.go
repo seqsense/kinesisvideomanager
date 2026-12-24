@@ -244,42 +244,18 @@ func (s *KinesisVideoServer) getMediaForFragmentList(w http.ResponseWriter, r *h
 	}
 
 	// Emit a complete MKV document per fragment, following the structure of
-	// the real GetMediaForFragmentList payload:
-	// EBML header, then an unknown-size Segment containing
-	// Info, Tracks, Tags (fragment number), Cluster, and Tags (custom tags).
+	// the real GetMediaForFragmentList payload.
 	for _, id := range body.Fragments {
 		fragment := s.fragments[id]
-
-		head := &struct {
-			Header  kvm.EBMLHeader `ebml:"EBML"`
-			Segment segmentHead    `ebml:",size=unknown"`
-		}{
-			Segment: segmentHead{
-				Tracks: fragment.Tracks,
-				Tags: TagsTest{
-					Tag: []kvm.Tag{{
-						SimpleTag: []kvm.SimpleTag{{
-							TagName:   kvm.TagNameFragmentNumber,
-							TagString: id,
-						}},
-					}},
-				},
+		doc := &fragmentDocument{
+			Segment: fragmentSegment{
+				Tracks:       fragment.Tracks,
+				FragmentTags: fragmentNumberTags(id),
+				Cluster:      fragment.Cluster,
+				Tags:         fragment.Tags,
 			},
 		}
-		if err := ebml.Marshal(head, w); err != nil {
-			w.WriteHeader(500)
-			fmt.Fprintf(w, "%v", err)
-			return
-		}
-
-		data := &struct {
-			Cluster ClusterTest
-			Tags    TagsTest
-		}{
-			Cluster: fragment.Cluster,
-			Tags:    fragment.Tags,
-		}
-		if err := ebml.Marshal(data, w); err != nil {
+		if err := ebml.Marshal(doc, w); err != nil {
 			w.WriteHeader(500)
 			fmt.Fprintf(w, "%v", err)
 			return
@@ -294,13 +270,32 @@ type segment struct {
 	Tags    TagsTest
 }
 
-// segmentHead is the leading part of a per-fragment MKV document of the
-// GetMediaForFragmentList response (the Cluster and the trailing custom
-// tags are marshaled separately into the same unknown-size Segment).
-type segmentHead struct {
-	Info   kvm.Info
-	Tracks kvm.Tracks
-	Tags   TagsTest
+// fragmentDocument is the MKV document emitted per fragment in the
+// GetMediaForFragmentList response.
+type fragmentDocument struct {
+	Header  kvm.EBMLHeader  `ebml:"EBML"`
+	Segment fragmentSegment `ebml:",size=unknown"`
+}
+
+// fragmentSegment is the Segment of a fragmentDocument. Tags appears twice:
+// the fragment number tags before the Cluster and the custom tags after it.
+type fragmentSegment struct {
+	Info         kvm.Info
+	Tracks       kvm.Tracks
+	FragmentTags TagsTest `ebml:"Tags"`
+	Cluster      ClusterTest
+	Tags         TagsTest
+}
+
+func fragmentNumberTags(fragmentNumber string) TagsTest {
+	return TagsTest{
+		Tag: []kvm.Tag{{
+			SimpleTag: []kvm.SimpleTag{{
+				TagName:   kvm.TagNameFragmentNumber,
+				TagString: fragmentNumber,
+			}},
+		}},
+	}
 }
 
 type FragmentTest struct {
