@@ -1,5 +1,5 @@
-github.com/at-wat/ebml-go v0.19.5 h1:Tx079A3x9PutZpdCagcID7tj6GlwcZUe+R1qIVJUBZ8=
-github.com/at-wat/ebml-go v0.19.5/go.mod h1:wu3fQj+DWo6SOOl9c4yDi+gFs9Oa96Z2B5qxo1OxFYY=
+github.com/at-wat/ebml-go v0.19.6 h1:Ll4piocIqLUa4B3W4nwZKfnfzI5uhQFDvfLZaPIQUi4=
+github.com/at-wat/ebml-go v0.19.6/go.mod h1:wu3fQj+DWo6SOOl9c4yDi+gFs9Oa96Z2B5qxo1OxFYY=
 github.com/aws/aws-sdk-go-v2 v1.51.0 h1:YgeTMmAOHJmbxHhosw6etjGEKjceZZ82MsSBeSFJSMg=
 github.com/aws/aws-sdk-go-v2 v1.51.0/go.mod h1:mqpP5DVsc4MthqzeVMC+f2KBfAnF0wJxjw5FND0SMes=
 github.com/aws/aws-sdk-go-v2/config v1.34.1 h1:fz7xRxlhraSxWfHmjHpVtACOqayL5sOgVUKedt4cWo4=
